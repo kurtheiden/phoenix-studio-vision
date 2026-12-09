@@ -93,8 +93,11 @@ private struct ProjectInspectionView: View {
                         .fixedSize()
                 }
                 if let source = model.inspectedSourceURL {
-                    Text("Inspected source file")
-                        .font(.caption).foregroundStyle(.secondary)
+                    HStack {
+                        Text("Inspected source file")
+                        Text("Scroll sideways to view full path")
+                    }
+                    .font(.caption).foregroundStyle(.secondary)
                     ScrollView(.horizontal) {
                         Text(verbatim: source.path)
                             .font(.callout).foregroundStyle(.secondary)
