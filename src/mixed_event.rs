@@ -334,6 +334,25 @@ pub enum MixedEventWalkError {
     },
 }
 
+impl MixedEventWalkError {
+    pub(crate) fn offending_offset(&self) -> Option<usize> {
+        use MixedEventWalkError::*;
+        match self {
+            MissingDispatchByte { offset, .. }
+            | DataWithoutActiveState { offset, .. }
+            | UnsupportedStatus { offset, .. }
+            | MalformedSysEx { offset, .. }
+            | UnsupportedSysExSuccessor { offset, .. }
+            | UnsupportedFfTag { offset, .. }
+            | MalformedKnownTag { offset, .. }
+            | PatchContextMismatch { offset, .. }
+            | ContextLengthMismatch { offset, .. }
+            | HighBitData { offset, .. } => Some(*offset),
+            _ => None,
+        }
+    }
+}
+
 impl fmt::Display for MixedEventWalkError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "bounded mixed-event walk failed: {self:?}")

@@ -35,6 +35,8 @@ struct InspectProjectPayload {
 struct GetDiagnosticsPayload {
     session_id: String,
     diagnostics_level: DiagnosticsLevel,
+    #[serde(default)]
+    include_field_trace: bool,
 }
 
 #[derive(Deserialize)]
@@ -178,9 +180,10 @@ fn dispatch_get_diagnostics(service: &AppService, value: Value) -> Vec<u8> {
         Err(response) => return response,
     };
     debug_assert_eq!(envelope.operation, "get_diagnostics");
-    core_result(service.get_diagnostics(
+    core_result(service.get_diagnostics_with_trace(
         &SessionId::new(envelope.payload.session_id),
         envelope.payload.diagnostics_level,
+        envelope.payload.include_field_trace,
     ))
 }
 

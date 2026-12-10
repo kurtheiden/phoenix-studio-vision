@@ -290,6 +290,9 @@ resource fork. They are recorded without interpretation:
 - Notes: The application was inspected in place and was not executed,
   modified, renamed, installed, or copied.
 
+For a separate 4.5.1 CD copy and its bundled project baseline, see
+[Studio Vision Pro 4.5.1 CD research](SVP_451_CD_RESEARCH.md).
+
 ## Studio Vision Setup
 
 ### Observations
