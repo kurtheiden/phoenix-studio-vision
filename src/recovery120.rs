@@ -94,6 +94,8 @@ impl<'a> Recovery120<'a> {
 }
 #[derive(Debug)]
 pub struct CandidateRecovery120<'a> {
+    pub(crate) refused_record: Option<Range<usize>>,
+    pub(crate) event_error: Option<crate::mixed_event::MixedEventWalkError>,
     pub ordinal: usize,
     pub name: &'a [u8],
     pub result: Result<Recovery120<'a>, Recovery120Refusal>,
@@ -114,7 +116,12 @@ pub fn recover_project120(
         .zip(bridge.candidates)
         .map(|(p, c)| {
             let ordinal = p.ordinal;
+            let refused_record = c.refused_record;
             let name = p.name;
+            let event_error = match &p.result {
+                Err(crate::authority120::Authority120Refusal::Decode(error)) => Some(error.clone()),
+                _ => None,
+            };
             let result = p
                 .result
                 .map_err(|e| refusal("authority", None, e))
@@ -126,6 +133,8 @@ pub fn recover_project120(
                     recover(proof, ordinal, digest.clone(), s)
                 });
             Ok(CandidateRecovery120 {
+                refused_record,
+                event_error,
                 ordinal,
                 name,
                 result,

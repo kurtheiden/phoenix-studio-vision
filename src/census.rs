@@ -1233,7 +1233,7 @@ fn track_stages() -> [Stage; 13] {
         Stage::TrackExport,
     ]
 }
-fn walk_cursor(e: &MixedEventWalkError) -> Option<usize> {
+pub(crate) fn walk_cursor(e: &MixedEventWalkError) -> Option<usize> {
     use MixedEventWalkError::*;
     match e {
         InvalidEventBounds { .. } => None,

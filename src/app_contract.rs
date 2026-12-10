@@ -484,7 +484,28 @@ pub struct Diagnostics {
     pub unsupported_families: Vec<String>,
     pub compatibility_profile: Option<ProfileCapability>,
     pub technical_errors: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub byte_contexts: Vec<DiagnosticByteContext>,
     pub export_report: Option<ExportSequenceResponse>,
+}
+
+/// Bounded source bytes around a refused record, with half-open file offsets.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DiagnosticByteContext {
+    pub sequence_id: Option<SequenceId>,
+    pub reason_code: &'static str,
+    pub detail: String,
+    pub decode_cursor: Option<usize>,
+    pub offending_offset: Option<usize>,
+    pub last_confirmed_boundary: Option<usize>,
+    pub observed_record_type: Option<u8>,
+    pub context_start: usize,
+    pub focus_start: usize,
+    pub focus_end: usize,
+    pub record_end: usize,
+    pub before_hex: String,
+    pub focus_hex: String,
+    pub after_hex: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]

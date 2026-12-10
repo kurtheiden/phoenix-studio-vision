@@ -67,7 +67,7 @@ private struct DiagnosticsRequest: Encodable {
 
     struct Payload: Encodable {
         let sessionID: String
-        let diagnosticsLevel = "summary"
+        let diagnosticsLevel: String
 
         enum CodingKeys: String, CodingKey {
             case sessionID = "session_id"
@@ -163,26 +163,27 @@ actor PhoenixCore: PhoenixCoreServing {
     func inspectProject(path: String) throws -> ProjectInspection {
         let request = InspectRequest(contractVersion: 1, payload: .init(sourcePath: path))
         let requestData = try JSONEncoder().encode(request)
-        let data = try Self.call(handle: ensureHandle(), request: requestData)
-        let envelope: InspectEnvelope
-        do {
-            envelope = try JSONDecoder().decode(InspectEnvelope.self, from: data)
-        } catch {
-            throw PhoenixCoreError.invalidResponse
-        }
-        guard envelope.ok else {
-            guard let error = envelope.error else { throw PhoenixCoreError.invalidResponse }
-            if error.kind == "transport" {
-                throw PhoenixCoreError.transport(error.message ?? error.code ?? "unknown error")
+        return try reportedCall(request: requestData, sessionID: nil) { data in
+            let envelope: InspectEnvelope
+            do {
+                envelope = try JSONDecoder().decode(InspectEnvelope.self, from: data)
+            } catch {
+                throw PhoenixCoreError.invalidResponse
             }
-            throw PhoenixCoreError.application(error.appError?.displayMessage ?? "unknown error")
+            guard envelope.ok else {
+                guard let error = envelope.error else { throw PhoenixCoreError.invalidResponse }
+                if error.kind == "transport" {
+                    throw PhoenixCoreError.transport(error.message ?? error.code ?? "unknown error")
+                }
+                throw PhoenixCoreError.application(error.appError?.displayMessage ?? "unknown error")
+            }
+            guard let result = envelope.result else { throw PhoenixCoreError.invalidResponse }
+            return result
         }
-        guard let result = envelope.result else { throw PhoenixCoreError.invalidResponse }
-        return result
     }
 
     func getDiagnostics(sessionID: String) throws -> DiagnosticsSummary {
-        let request = DiagnosticsRequest(payload: .init(sessionID: sessionID))
+        let request = DiagnosticsRequest(payload: .init(sessionID: sessionID, diagnosticsLevel: "summary"))
         let data = try Self.call(handle: ensureHandle(), request: JSONEncoder().encode(request))
         let envelope: DiagnosticsEnvelope
         do {
@@ -215,26 +216,27 @@ actor PhoenixCore: PhoenixCoreServing {
             operationID: nil,
             recoveryInclusion: recoveryInclusion
         ))
-        let data = try Self.call(handle: ensureHandle(), request: JSONEncoder().encode(request))
-        let envelope: ExportEnvelope
-        do {
-            envelope = try JSONDecoder().decode(ExportEnvelope.self, from: data)
-        } catch {
-            throw PhoenixCoreError.invalidResponse
-        }
-        guard envelope.ok else {
-            guard let error = envelope.error else { throw PhoenixCoreError.invalidResponse }
-            if error.kind == "transport" {
-                throw PhoenixCoreError.transport(error.message ?? error.code ?? "unknown error")
+        return try reportedCall(request: try JSONEncoder().encode(request), sessionID: sessionID) { data in
+            let envelope: ExportEnvelope
+            do {
+                envelope = try JSONDecoder().decode(ExportEnvelope.self, from: data)
+            } catch {
+                throw PhoenixCoreError.invalidResponse
             }
-            if let payload = error.appError {
-                throw RecoveryOperationError(category: payload.category, diagnosticCode: payload.diagnosticCode,
-                                             displayMessage: payload.displayMessage, technicalMessage: payload.technicalMessage)
+            guard envelope.ok else {
+                guard let error = envelope.error else { throw PhoenixCoreError.invalidResponse }
+                if error.kind == "transport" {
+                    throw PhoenixCoreError.transport(error.message ?? error.code ?? "unknown error")
+                }
+                if let payload = error.appError {
+                    throw RecoveryOperationError(category: payload.category, diagnosticCode: payload.diagnosticCode,
+                                                 displayMessage: payload.displayMessage, technicalMessage: payload.technicalMessage)
+                }
+                throw PhoenixCoreError.invalidResponse
             }
-            throw PhoenixCoreError.invalidResponse
+            guard let result = envelope.result else { throw PhoenixCoreError.invalidResponse }
+            return result
         }
-        guard let result = envelope.result else { throw PhoenixCoreError.invalidResponse }
-        return result
     }
 
     func partialRecovery(sessionID: String, sequenceID: String, inclusion: RecoveryInclusionPreference,
@@ -247,15 +249,68 @@ actor PhoenixCore: PhoenixCoreServing {
         }
         let request = try JSONSerialization.data(withJSONObject: ["operation": "partial_recovery",
             "contract_version": 1, "payload": payload])
-        let response = try Self.call(handle: ensureHandle(), request: request)
-        guard let envelope = try JSONSerialization.jsonObject(with: response) as? [String: Any],
-              envelope["ok"] as? Bool == true, let result = envelope["result"] else {
-            let object = try? JSONSerialization.jsonObject(with: response) as? [String: Any]
-            let error = object?["error"] as? [String: Any]
-            throw PhoenixCoreError.transport(error?["message"] as? String ?? "Phoenix refused partial recovery.")
+        return try reportedCall(request: request, sessionID: sessionID) { response in
+            guard let envelope = try JSONSerialization.jsonObject(with: response) as? [String: Any],
+                  envelope["ok"] as? Bool == true, let result = envelope["result"] else {
+                let object = try? JSONSerialization.jsonObject(with: response) as? [String: Any]
+                let error = object?["error"] as? [String: Any]
+                throw PhoenixCoreError.transport(error?["message"] as? String ?? "Phoenix refused partial recovery.")
+            }
+            let data = try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys])
+            return String(decoding: data, as: UTF8.self)
         }
-        let data = try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys])
-        return String(decoding: data, as: UTF8.self)
+    }
+
+    private func reportedCall<Result>(request: Data, sessionID: String?,
+                                      interpret: (Data) throws -> Result) throws -> Result {
+        let startedAt = ISO8601DateFormatter().string(from: Date())
+        let requestObject = (try? JSONSerialization.jsonObject(with: request)) as? [String: Any]
+        var report: [String: Any] = [
+            "schema_version": 1,
+            "started_at": startedAt,
+            "app_version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown",
+            "app_build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
+        ]
+        if let requestObject { report["request"] = requestObject }
+        defer { Self.saveRecoveryReport(report) }
+
+        do {
+            let response = try Self.call(handle: ensureHandle(), request: request)
+            let responseObject = (try? JSONSerialization.jsonObject(with: response)) as? [String: Any]
+            if let responseObject { report["response"] = responseObject }
+            let resultObject = responseObject?["result"] as? [String: Any]
+            if let session = sessionID ?? resultObject?["session_id"] as? String {
+                do {
+                    let diagnostics = DiagnosticsRequest(payload: .init(sessionID: session, diagnosticsLevel: "full"))
+                    let data = try Self.call(handle: handle, request: JSONEncoder().encode(diagnostics))
+                    report["inspection_diagnostics"] = try JSONSerialization.jsonObject(with: data)
+                } catch {
+                    report["diagnostics_error"] = error.localizedDescription
+                }
+            }
+            let result = try interpret(response)
+            report["outcome"] = "completed"
+            return result
+        } catch {
+            report["outcome"] = "failed"
+            report["error"] = error.localizedDescription
+            throw error
+        }
+    }
+
+    private static func saveRecoveryReport(_ report: [String: Any]) {
+        do {
+            let support = try FileManager.default.url(for: .applicationSupportDirectory,
+                                                      in: .userDomainMask, appropriateFor: nil, create: true)
+            let folder = support.appendingPathComponent("Phoenix/Recovery Reports", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            let url = folder.appendingPathComponent(UUID().uuidString).appendingPathExtension("json")
+            let data = try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
+            try data.write(to: url, options: .atomic)
+        } catch {
+            NSLog("Phoenix could not save a recovery report: %@", error.localizedDescription)
+        }
     }
 
     private func ensureHandle() throws -> phoenix_service_handle_t {

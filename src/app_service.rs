@@ -477,9 +477,12 @@ impl AppService {
             .err()
             .is_some_and(|error| error.is_layout_conflict());
         let mut assessments120 = HashMap::new();
-        let (project, sequences, warnings, mut diagnostics, structure) = match parse_project_166(
-            &bytes,
-        ) {
+        let parsed166 = parse_project_166(&bytes);
+        let framing_context = parsed166
+            .as_ref()
+            .err()
+            .and_then(|error| framing_byte_context(&bytes, error));
+        let (project, sequences, warnings, mut diagnostics, structure) = match parsed166 {
             Ok(_) if conflict && finder_recognized => self.build_profile_failure(
                 &filename,
                 source_size,
@@ -524,6 +527,23 @@ impl AppService {
                             candidate.ordinal + 1
                         ));
                         let name = String::from_utf8_lossy(candidate.name).into_owned();
+                        if let Some(range) = candidate.refused_record {
+                            let record_type = bytes.get(range.start).copied();
+                            if let Some(mut context) = diagnostic_byte_context(
+                                &bytes, Some(id.clone()), "unsupported_trailer", range,
+                                "Expected type 07 prelude: 15-byte record, or 27/35-byte record with a counted printable field and eight zero suffix bytes".into(),
+                            ) {
+                                context.observed_record_type = record_type;
+                                base.3.byte_contexts.push(context);
+                            }
+                        }
+                        if let Some(error) = candidate.event_error {
+                            if let Some(context) =
+                                event_byte_context(&bytes, Some(id.clone()), &error)
+                            {
+                                base.3.byte_contexts.push(context);
+                            }
+                        }
                         let (authority, track_count, detail) = match candidate.result {
                             Ok(recovery) => {
                                 base.2.extend(layout120_warnings(
@@ -588,6 +608,9 @@ impl AppService {
                 &session_id,
             ),
         };
+        if let Some(context) = framing_context {
+            diagnostics.byte_contexts.push(context);
+        }
         if let Ok(observations) = observations120 {
             // Supplementary observer evidence; only recovery120 can grant authority.
             let summary = observations.diagnostic_summary();
@@ -2369,9 +2392,11 @@ impl AppService {
             diagnostics.source_sha256 = None;
             diagnostics.identification_evidence.clear();
             diagnostics.technical_errors.clear();
+            diagnostics.byte_contexts.clear();
         } else if matches!(level, DiagnosticsLevel::Summary) {
             diagnostics.source_sha256 = None;
             diagnostics.technical_errors.clear();
+            diagnostics.byte_contexts.clear();
         }
         Ok(diagnostics)
     }
@@ -2514,7 +2539,13 @@ impl AppService {
         let mut summaries = Vec::with_capacity(sequences.len());
         let mut warnings = Vec::new();
         let mut technical_errors = Vec::new();
-        let structure = build_structure_snapshot(&sequences, bytes);
+        let mut byte_contexts = Vec::new();
+        let structure = build_structure_snapshot_with_errors(&sequences, bytes, |index, error| {
+            let id = SequenceId::new(format!("{}-sequence-{:04}", session_id.as_str(), index + 1));
+            if let Some(context) = event_byte_context(bytes, Some(id), error) {
+                byte_contexts.push(context);
+            }
+        });
         if structure.is_none() {
             technical_errors.push("structural evidence conversion was incomplete".into());
         }
@@ -2592,6 +2623,7 @@ impl AppService {
             unsupported_families: Vec::new(),
             compatibility_profile: None,
             technical_errors,
+            byte_contexts,
             export_report: None,
         };
         (project, summaries, warnings, diagnostics, structure)
@@ -2699,6 +2731,7 @@ impl AppService {
             unsupported_families: Vec::new(),
             compatibility_profile: None,
             technical_errors: vec![detail],
+            byte_contexts: Vec::new(),
             export_report: None,
         };
         let mut reason = ReadinessReason::new(reason_code, message);
@@ -2761,9 +2794,133 @@ impl AppService {
     }
 }
 
+fn diagnostic_byte_context(
+    bytes: &[u8],
+    sequence_id: Option<SequenceId>,
+    reason_code: &'static str,
+    range: std::ops::Range<usize>,
+    detail: String,
+) -> Option<crate::app_contract::DiagnosticByteContext> {
+    let focus_start = range.start;
+    if focus_start > bytes.len() || range.end < focus_start {
+        return None;
+    }
+    let context_start = focus_start.saturating_sub(128);
+    let focus_end = range
+        .end
+        .min(focus_start.saturating_add(64))
+        .min(bytes.len());
+    let context_end = focus_end.saturating_add(64).min(bytes.len());
+    let hex = |part: &[u8]| {
+        part.iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    Some(crate::app_contract::DiagnosticByteContext {
+        sequence_id,
+        reason_code,
+        detail,
+        decode_cursor: None,
+        offending_offset: None,
+        last_confirmed_boundary: None,
+        observed_record_type: None,
+        context_start,
+        focus_start,
+        focus_end,
+        record_end: range.end,
+        before_hex: hex(&bytes[context_start..focus_start]),
+        focus_hex: hex(&bytes[focus_start..focus_end]),
+        after_hex: hex(&bytes[focus_end..context_end]),
+    })
+}
+
+fn framing_byte_context(
+    bytes: &[u8],
+    error: &crate::sequence_container::Project166Error,
+) -> Option<crate::app_contract::DiagnosticByteContext> {
+    use crate::sequence_container::{
+        Project166Error::*, RootRecordError::*, SequenceValidationError as V,
+    };
+    let (cursor, offset, boundary) = match error {
+        Root(TruncatedRootHeader { available, .. }) => (0, *available, None),
+        Root(TruncatedRecordHeader {
+            offset, available, ..
+        }) => (*offset, offset.saturating_add(*available), Some(*offset)),
+        Root(RecordLengthOverflow { offset, .. }) => (*offset, *offset, Some(*offset)),
+        Root(PayloadBeyondInput {
+            record_offset,
+            input_len,
+            ..
+        }) => (*record_offset, *input_len, Some(*record_offset)),
+        Root(TopLevelDidNotConsumeInput { cursor, .. }) => (*cursor, *cursor, Some(*cursor)),
+        MalformedSequenceCandidate {
+            candidate_range,
+            cause,
+            ..
+        } => {
+            let offset = match cause {
+                V::DescriptorCountTooSmall { offset, .. }
+                | V::WrongRequiredSequenceRecordType { offset, .. } => *offset,
+                V::InvalidSequenceNameBounds { length_offset, .. } => *length_offset,
+                V::MalformedTrackPair { primary_offset, .. } => *primary_offset,
+                V::MalformedSequenceTerminal {
+                    offset: Some(offset),
+                    ..
+                } => *offset,
+                V::PreambleBeyondInput { input_len, .. }
+                | V::DescriptorBeyondInput { input_len, .. } => *input_len,
+                V::PrimaryPayloadTooShort { payload_range, .. } => payload_range.end,
+                _ => return None,
+            };
+            (candidate_range.start, offset, None)
+        }
+    };
+    let mut context = diagnostic_byte_context(
+        bytes,
+        None,
+        "project166_framing_refused",
+        offset..offset.saturating_add(1),
+        error.to_string(),
+    )?;
+    context.decode_cursor = Some(cursor);
+    context.offending_offset = Some(offset);
+    context.last_confirmed_boundary = boundary;
+    Some(context)
+}
+
+fn event_byte_context(
+    bytes: &[u8],
+    sequence_id: Option<SequenceId>,
+    error: &crate::mixed_event::MixedEventWalkError,
+) -> Option<crate::app_contract::DiagnosticByteContext> {
+    let cursor = crate::census::walk_cursor(error)?;
+    let offset = error.offending_offset();
+    let focus = offset.unwrap_or(cursor);
+    let mut context = diagnostic_byte_context(
+        bytes,
+        sequence_id,
+        "mixed_event_walk_refused",
+        focus..focus.saturating_add(1),
+        error.to_string(),
+    )?;
+    context.decode_cursor = Some(cursor);
+    context.offending_offset = offset;
+    context.last_confirmed_boundary = Some(cursor);
+    Some(context)
+}
+
 fn build_structure_snapshot<'a>(
     sequences: &[crate::sequence_container::SequenceContainer<'a>],
     bytes: &[u8],
+) -> Option<InspectedProjectStructure> {
+    build_structure_snapshot_with_errors(sequences, bytes, |_, _| {})
+}
+
+fn build_structure_snapshot_with_errors(
+    sequences: &[crate::sequence_container::SequenceContainer<'_>],
+    bytes: &[u8],
+    mut on_event_error: impl FnMut(usize, &crate::mixed_event::MixedEventWalkError),
 ) -> Option<InspectedProjectStructure> {
     let mut snapshots = Vec::with_capacity(sequences.len());
     for (index, sequence) in sequences.iter().enumerate() {
@@ -2785,7 +2942,7 @@ fn build_structure_snapshot<'a>(
                     decoded_event_families,
                     decoded_event_count,
                     patch_evidence,
-                ) = inventory_track(bytes, pair);
+                ) = inventory_track(bytes, pair, |error| on_event_error(index, error));
                 tracks.push(InspectedTrackStructure {
                     descriptor_ordinal: u32::try_from(binding.descriptor_ordinal).ok()?,
                     descriptor_range: owned_range(&descriptor.range)?,
@@ -2822,6 +2979,7 @@ fn build_structure_snapshot<'a>(
 fn inventory_track(
     bytes: &[u8],
     pair: &crate::sequence_container::TrackRecordPair<'_>,
+    on_event_error: impl FnOnce(&crate::mixed_event::MixedEventWalkError),
 ) -> (
     Option<ByteRange>,
     Vec<EvidenceEventFamily>,
@@ -2832,14 +2990,18 @@ fn inventory_track(
         return (None, Vec::new(), 0, Vec::new());
     };
     let exact_event_range = owned_range(&bounds.event_range);
-    let Ok(walk) = walk_bounded_mixed_events(
+    let walk = match walk_bounded_mixed_events(
         bytes,
         MixedEventBounds {
             event_range: bounds.event_range.clone(),
         },
         MixedEventTimingBasis::default(),
-    ) else {
-        return (exact_event_range, Vec::new(), 0, Vec::new());
+    ) {
+        Ok(walk) => walk,
+        Err(error) => {
+            on_event_error(&error);
+            return (exact_event_range, Vec::new(), 0, Vec::new());
+        }
     };
     if walk.consumed_range != bounds.event_range {
         return (exact_event_range, Vec::new(), 0, Vec::new());

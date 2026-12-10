@@ -122,6 +122,7 @@ pub(crate) struct Source120SequenceAssociation<'a> {
 
 #[derive(Debug)]
 pub(crate) struct CandidateAssociation<'a> {
+    pub refused_record: Option<Range<usize>>,
     pub observation: Observed120Candidate<'a>,
     pub association: Result<Source120SequenceAssociation<'a>, AssociationRefusal>,
 }
@@ -254,7 +255,18 @@ fn associate_project_120_mode(
             } else {
                 associate_candidate(bytes, &root.records, &observation)
             };
+            let refused_record =
+                if matches!(association, Err(AssociationRefusal::UnsupportedTrailer)) {
+                    observation
+                        .record_index
+                        .checked_add(1)
+                        .and_then(|index| root.records.get(index))
+                        .map(|record| record.record_range.clone())
+                } else {
+                    None
+                };
             CandidateAssociation {
+                refused_record,
                 observation,
                 association,
             }

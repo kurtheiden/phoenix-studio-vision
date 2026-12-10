@@ -183,6 +183,7 @@ fn diagnostics_audio_and_error_models_are_owned() {
         unsupported_families: Vec::new(),
         compatibility_profile: None,
         technical_errors: Vec::new(),
+        byte_contexts: Vec::new(),
         export_report: None,
     };
     let audio = AudioReferenceSummary {

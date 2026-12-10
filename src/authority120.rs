@@ -20,7 +20,7 @@ pub enum Authority120Refusal {
     Association(String),
     Bounds,
     EventBounds(String),
-    Decode(String),
+    Decode(crate::mixed_event::MixedEventWalkError),
     Accounting {
         declared: u32,
         logical: usize,
@@ -243,7 +243,7 @@ pub(crate) fn prove_track<'a>(
         },
         Default::default(),
     )
-    .map_err(|e| Authority120Refusal::Decode(format!("{e:?}")))?;
+    .map_err(Authority120Refusal::Decode)?;
     let contexts = reconcile(&walk, &bounds.event_range, declared)?;
     let route = if walk.items.is_empty() {
         TrackRoute120::NoEvents
