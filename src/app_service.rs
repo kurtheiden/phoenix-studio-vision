@@ -534,6 +534,10 @@ impl AppService {
                                 "Expected type 07 prelude: 15-byte record, or 27/35-byte record with a counted printable field and eight zero suffix bytes".into(),
                             ) {
                                 context.observed_record_type = record_type;
+                                context.field_trace = trailer_field_trace(
+                                    &bytes,
+                                    context.focus_start..context.record_end,
+                                );
                                 base.3.byte_contexts.push(context);
                             }
                         }
@@ -2383,6 +2387,15 @@ impl AppService {
         session_id: &SessionId,
         level: DiagnosticsLevel,
     ) -> Result<Diagnostics, AppError> {
+        self.get_diagnostics_with_trace(session_id, level, false)
+    }
+
+    pub(crate) fn get_diagnostics_with_trace(
+        &self,
+        session_id: &SessionId,
+        level: DiagnosticsLevel,
+        include_field_trace: bool,
+    ) -> Result<Diagnostics, AppError> {
         let session = self
             .sessions
             .get(session_id)
@@ -2397,6 +2410,11 @@ impl AppService {
             diagnostics.source_sha256 = None;
             diagnostics.technical_errors.clear();
             diagnostics.byte_contexts.clear();
+        }
+        if !include_field_trace {
+            for context in &mut diagnostics.byte_contexts {
+                context.field_trace.clear();
+            }
         }
         Ok(diagnostics)
     }
@@ -2832,7 +2850,101 @@ fn diagnostic_byte_context(
         before_hex: hex(&bytes[context_start..focus_start]),
         focus_hex: hex(&bytes[focus_start..focus_end]),
         after_hex: hex(&bytes[focus_end..context_end]),
+        field_trace: Vec::new(),
     })
+}
+
+fn trace_field(
+    bytes: &[u8],
+    field: &'static str,
+    range: std::ops::Range<usize>,
+    interpretation: String,
+    evidence: &'static str,
+) -> Option<crate::app_contract::DiagnosticField> {
+    let source = bytes.get(range.clone())?;
+    Some(crate::app_contract::DiagnosticField {
+        field,
+        start: range.start,
+        end: range.end,
+        bytes_hex: source
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<Vec<_>>()
+            .join(" "),
+        interpretation,
+        evidence,
+    })
+}
+
+fn trailer_field_trace(
+    bytes: &[u8],
+    range: std::ops::Range<usize>,
+) -> Vec<crate::app_contract::DiagnosticField> {
+    let Some(record) = bytes.get(range.clone()) else {
+        return Vec::new();
+    };
+    let mut fields = Vec::new();
+    let mut add = |field, start, end, interpretation, evidence| {
+        if let Some(value) = trace_field(
+            bytes,
+            field,
+            range.start + start..range.start + end,
+            interpretation,
+            evidence,
+        ) {
+            fields.push(value);
+        }
+    };
+    if let [kind, a, b, c, d, payload @ ..] = record {
+        add(
+            "record_type",
+            0,
+            1,
+            format!("0x{kind:02x}"),
+            "decoded_framing",
+        );
+        add(
+            "payload_length",
+            1,
+            5,
+            u32::from_be_bytes([*a, *b, *c, *d]).to_string(),
+            "decoded_framing",
+        );
+        if *kind == 7 && record.len() != 15 {
+            if let [prefix, count, tail @ ..] = payload {
+                add(
+                    "payload_prefix",
+                    5,
+                    6,
+                    format!("0x{prefix:02x}"),
+                    "observed_byte",
+                );
+                add(
+                    "possible_text_length",
+                    6,
+                    7,
+                    count.to_string(),
+                    "candidate_interpretation",
+                );
+                let count = usize::from(*count);
+                if let Some(text) = tail
+                    .get(..count.min(32))
+                    .filter(|_| (1..=32).contains(&count))
+                {
+                    if text.iter().all(|byte| (0x20..=0x7e).contains(byte)) {
+                        add(
+                            "printable_text",
+                            7,
+                            7 + count,
+                            String::from_utf8_lossy(text).into_owned(),
+                            "observed_printable_bytes",
+                        );
+                    }
+                }
+            }
+        }
+    }
+    fields
 }
 
 fn framing_byte_context(
@@ -2886,6 +2998,21 @@ fn framing_byte_context(
     context.decode_cursor = Some(cursor);
     context.offending_offset = Some(offset);
     context.last_confirmed_boundary = boundary;
+    if let MalformedSequenceCandidate {
+        cause: V::InvalidSequenceNameBounds { declared, .. },
+        ..
+    } = error
+    {
+        if let Some(field) = trace_field(
+            bytes,
+            "attempted_name_length",
+            offset..offset.saturating_add(1),
+            declared.to_string(),
+            "rejected_interpretation",
+        ) {
+            context.field_trace.push(field);
+        }
+    }
     Some(context)
 }
 

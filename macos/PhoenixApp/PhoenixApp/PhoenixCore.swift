@@ -68,10 +68,12 @@ private struct DiagnosticsRequest: Encodable {
     struct Payload: Encodable {
         let sessionID: String
         let diagnosticsLevel: String
+        var includeFieldTrace: Bool? = nil
 
         enum CodingKeys: String, CodingKey {
             case sessionID = "session_id"
             case diagnosticsLevel = "diagnostics_level"
+            case includeFieldTrace = "include_field_trace"
         }
     }
 }
@@ -281,7 +283,11 @@ actor PhoenixCore: PhoenixCoreServing {
             let resultObject = responseObject?["result"] as? [String: Any]
             if let session = sessionID ?? resultObject?["session_id"] as? String {
                 do {
-                    let diagnostics = DiagnosticsRequest(payload: .init(sessionID: session, diagnosticsLevel: "full"))
+                    let traceEnabled = ProcessInfo.processInfo.environment["PHOENIX_FIELD_TRACE"] == "1"
+                    let diagnostics = DiagnosticsRequest(payload: .init(
+                        sessionID: session, diagnosticsLevel: "full",
+                        includeFieldTrace: traceEnabled ? true : nil
+                    ))
                     let data = try Self.call(handle: handle, request: JSONEncoder().encode(diagnostics))
                     report["inspection_diagnostics"] = try JSONSerialization.jsonObject(with: data)
                 } catch {

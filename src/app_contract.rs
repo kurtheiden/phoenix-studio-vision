@@ -506,6 +506,18 @@ pub struct DiagnosticByteContext {
     pub before_hex: String,
     pub focus_hex: String,
     pub after_hex: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub field_trace: Vec<DiagnosticField>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DiagnosticField {
+    pub field: &'static str,
+    pub start: usize,
+    pub end: usize,
+    pub bytes_hex: String,
+    pub interpretation: String,
+    pub evidence: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]

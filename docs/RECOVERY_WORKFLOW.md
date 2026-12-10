@@ -75,6 +75,17 @@ summary for the owner and enough detail for a subsequent agent to resume.
   missing, extra, and changed MIDI events against that reference. Otherwise
   record that MIDI fidelity was not measured.
 
+### Opt-in field trace
+
+Launch the built app executable with `PHOENIX_FIELD_TRACE=1` to include
+`field_trace` arrays in the local report. JSON clients can request the same
+with `include_field_trace: true` in a full `get_diagnostics` payload.
+The trace gives absolute byte ranges, source hex, interpretations, and
+evidence labels. The initial coverage is rejected 120-layout type 07
+trailers and the rejected 166-layout sequence name length. A possible
+counted text field is labeled as a candidate interpretation. This trace is
+bounded to the refused fields and does not change recovery eligibility.
+
 ### First acceptance case
 
 Use the local CD baseline for `Ultima.vsn`. At revision `686fc76`, the app
