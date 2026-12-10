@@ -86,6 +86,16 @@ trailers and the rejected 166-layout sequence name length. A possible
 counted text field is labeled as a candidate interpretation. This trace is
 bounded to the refused fields and does not change recovery eligibility.
 
+Start with the ordinary report. Enable the trace when a refusal points to a
+particular record or when two layout interpretations disagree. Rerun the
+smallest relevant sample, and compare the byte ranges and evidence labels
+against an accepted record or independent reference. For example, in
+`ULTIMA 3000 #1`, the printable bytes for `Pop/Top 40` are an observation;
+the preceding byte's role as a text length is a hypothesis. If a report
+contains no field trace for the failing stage, record that coverage gap.
+Keep trace files local and record the experiment's conclusion in the sample
+notes so a later agent can build on it.
+
 ### First acceptance case
 
 Use the local CD baseline for `Ultima.vsn`. At revision `686fc76`, the app

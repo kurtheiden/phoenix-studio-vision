@@ -23,3 +23,11 @@
   document what the synthetic checks cover and what was validated on authentic
   projects. When comparing exports, record the source sequence, native app
   version and export settings, and any regressions alongside the intended fix.
+- When an ordinary report leaves a specific framing decision unexplained,
+  rerun the smallest relevant local case with `PHOENIX_FIELD_TRACE=1` set
+  when launching the app executable. For a JSON client, request full
+  `get_diagnostics` with `include_field_trace: true`. Compare the
+  `field_trace` offsets, bytes, and evidence labels before changing a parser
+  rule. Treat candidate and rejected interpretations as hypotheses. Keep
+  traces with the private sample notes. See the
+  [field trace workflow](docs/RECOVERY_WORKFLOW.md#opt-in-field-trace).
